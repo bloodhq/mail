@@ -148,7 +148,7 @@ test "long headers go on in more lines" {
 
 test "names of files" {
     assert named("name", "a \"b\".txt") == "name=\"a \\\"b\\\".txt\""
-    assert named("name", "é.txt") == "name=\"_.txt\";\r\n\tname*0*=UTF-8''%c3%a9.txt"
+    assert named("name", "é.txt") == "name*=UTF-8''%c3%a9.txt"
     assert content_id(Attached { name: "a b.png", data: [] }) == "a%20b.png"
     assert content_id(Attached { name: "a.png", data: [], id: "logo@x" }) == "logo@x"
 }

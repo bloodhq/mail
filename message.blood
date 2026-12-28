@@ -280,7 +280,10 @@ priv fn sender(a: Address) -> str {
 
 priv fn push_list(mut out: str, name: str, all: [Address]) {
     let items: Vec<str> = []
-    for a in address_list(all, true) { if one_line(a) != "" { items.push(one_line(a)) } }
+    for a in all {
+        let one = Address { name: one_line(a.name), address: one_line(a.address) }
+        if one.address != "" { items.push(if one.name == "" { one.address.clone() } else { one.text() }) }
+    }
     if items.len() == 0 { return }
     let short = std.text.join(items, ",")
     out.push(header_line(name, if name.len() + 2 + short.len() > MOST { std.text.join(items, ", ") } else { short }))
@@ -377,36 +380,31 @@ priv fn hex(c: u32, width: u64) -> str {
     out
 }
 
-/// `key=name` for a file. A name with more than ASCII goes in the form of RFC 2231, after one in ASCII.
+/// `key=name` for a file. A name with more than ASCII goes in the form of RFC 2231.
 priv fn named(key: str, name: str) -> str {
     let one = one_line(name)
     if !needs_word(one) && one.len() <= 200 { return "$key=${quote(one)}" }
-    let plain: str = ""
     let coded: str = ""
     for b in std.bytes.of_str(one) {
-        let safe = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '_'
-        if safe {
-            plain.push_byte(b)
-            coded.push_byte(b)
-        } else {
-            if b < 128 || b >= 192 { plain.push("_") }
-            coded.push("%${hex(b.to_u32(), 2)}")
-        }
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '_' { coded.push_byte(b) } else { coded.push("%${hex(b.to_u32(), 2)}") }
     }
-    // In parts, so that no line is too long.
-    let out = "$key=\"${plain[0..std.num.min(plain.len(), 200)]}\""
+    if coded.len() <= PART { return "$key*=UTF-8''$coded" }
+    let out: str = ""
     let from: u64 = 0
     let part: u64 = 0
     while from < coded.len() {
-        let end = std.num.min(from + 60, coded.len())
+        let end = std.num.min(from + PART, coded.len())
         // An escape stays in one part.
         if end < coded.len() { if coded.byte(end - 1) == '%' { end -= 1 } else if coded.byte(end - 2) == '%' { end -= 2 } }
-        out.push(";\r\n\t$key*$part*=${if part == 0 { "UTF-8''" } else { "" }}${coded[from..end]}")
+        out.push("${if part == 0 { "" } else { ";\r\n\t" }}$key*$part*=${if part == 0 { "UTF-8''" } else { "" }}${coded[from..end]}")
         from = end
         part += 1
     }
     out
 }
+
+/// How much of a long file name goes in one line.
+const PART: u64 = 60
 
 /// What is between `<` and `>` in a Content-ID: other characters than visible ASCII are escaped as in an address.
 priv fn content_id(f: Attached) -> str {
@@ -490,7 +488,7 @@ pub fn Message.mime(m: Message) -> str needs { std.sys.Clock, std.sys.Random } f
     for i in 0..m.files.len() {
         let f = m.files[i]
         let place = if f.inline { "inline" } else { "attachment" }
-        let names = "${named("filename", f.name)}; ${named("name", f.name)}"
+        let names = "${named("filename", f.name)};\r\n\t${named("name", f.name)}"
         out.push("${if has_text || i > 0 { "\r\n" } else { "" }}--$outer\r\nContent-Disposition: $place;\r\n\t$names\r\nContent-ID: <${content_id(f)}>\r\nContent-Transfer-Encoding: base64\r\nContent-Type: ${media_type(f)};\r\n\t$names\r\n\r\n${lines_of(f.data)}")
     }
     out.push("\r\n--$outer--\r\n")
