@@ -20,7 +20,7 @@ Then install it from the command line or by hand.
 ### Command line
 
 ```bash
-blood pkg add github:benallfree/blood-mail@v0.1.0 --name mail --caps Clock,Fs,Net,Process,Random
+blood pkg add github:bloodhq/mail@v0.1.0 --caps Clock,Fs,Net,Process,Random
 ```
 
 This adds the package to `package.blood` and records the exact commit in `package.lock`.
@@ -34,7 +34,7 @@ deps: [
     Dep {
         name: "mail"
         source: .Git {
-            url: "https://github.com/benallfree/blood-mail.git"
+            url: "https://github.com/bloodhq/mail.git"
             tag: "v0.1.0"
         }
         caps: [.Clock, .Fs, .Net, .Process, .Random]
