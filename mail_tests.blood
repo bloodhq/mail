@@ -172,3 +172,27 @@ test "it refuses before it connects" {
         ] { assert (try Mailer.send(route, m)) is .Err(_) }
     }
 }
+
+const REFUSAL: str = "egress to 192.0.2.1:25 is not allowed on this host"
+
+/// Refuses every connection, as a sandbox does.
+priv layer Refusing: std.sys.Net needs { std.sys.Net } {
+    fn connect(_addr: std.sys.SocketAddr, _timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } { fail std.sys.io(.Denied, REFUSAL) }
+    ..
+}
+
+test "a failure keeps the I/O error behind it" {
+    provide { std.sys.Host } {
+        provide { Refusing } {
+            provide { Sender } {
+                let .Err(e) = try Mailer.send(.Smtp(Server { host: "192.0.2.1", port: 25 }), note(ann(), [ann()], "x")) else { fail failed("it was sent") }
+                assert e.message == "dial tcp 192.0.2.1:25: connect: permission denied"
+                assert e.io == .Some(std.sys.io(.Denied, REFUSAL))
+            }
+        }
+        provide { Sender } {
+            let .Err(e) = try Mailer.send(.Smtp(Server { host: "127.0.0.1", port: 25 }), note(ann(), [], "x")) else { fail failed("it was sent") }
+            assert e.io.is_none()
+        }
+    }
+}

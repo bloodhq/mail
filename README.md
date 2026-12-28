@@ -82,7 +82,7 @@ provide { std.sys.Host, mail.Sender } {
 
 `Route.Sendmail(mail.Sendmail {})` runs `/usr/sbin/sendmail` or `/usr/bin/sendmail`, or the program in `program`. The recipients are its arguments.
 
-`send` fails with `Failed { message }`. For tests, the layer `NoMail` sends nothing and `Outbox(channel)` keeps the messages. `Message.mime` returns a message as text, and `plain_text` and `without_tags` turn HTML into text.
+`send` fails with `Failed { message, io }`. `io` is the `std.sys.IoError` when a network operation failed. For tests, the layer `NoMail` sends nothing and `Outbox(channel)` keeps the messages. `Message.mime` returns a message as text, and `plain_text` and `without_tags` turn HTML into text.
 
 ## What it refuses
 
@@ -114,7 +114,7 @@ python3 tests/run.py
 
 The second builds [tests/consumer](tests/consumer) as a separate project that uses the last commit of this package. It sends messages to SMTP servers on 127.0.0.1 and to stand-ins for `sendmail`, and reads what arrives with Python's `email` package. It makes its own certificates with `openssl`. No message leaves the computer.
 
-Results on 2026-12-28 on a Mac with macOS 27.2: 13 unit tests and 21 SMTP and `sendmail` tests pass. A message with a 6 MB file took 0.17 s without TLS and 0.28 s with TLS, one run each, with a load average of about 71. It hasn't been tried with a real mail server or a real `sendmail`.
+Results on 2026-12-28 on a Mac with macOS 27.2: 14 unit tests and 21 SMTP and `sendmail` tests pass. A message with a 6 MB file took 0.17 s without TLS and 0.28 s with TLS, one run each, with a load average of about 71. It hasn't been tried with a real mail server or a real `sendmail`.
 
 ## License
 

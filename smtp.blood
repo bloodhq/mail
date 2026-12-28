@@ -40,6 +40,9 @@ priv fn io_text(e: std.sys.IoError) -> str {
     }
 }
 
+/// The failure for an I/O error, which it keeps. `what` goes before its text.
+priv fn io_failed(what: str, e: std.sys.IoError) -> Failed { Failed { message: "$what${io_text(e)}", io: .Some(e.clone()) } }
+
 /// The connection, and whether it stays on this computer.
 priv fn dial(host: str, port: u16, until: u64) -> (std.os.Fd, bool) needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fails { Failed } {
     let places: Vec<std.sys.IpAddr> = []
@@ -54,7 +57,7 @@ priv fn dial(host: str, port: u16, until: u64) -> (std.os.Fd, bool) needs { std.
             }
         }
     }
-    let why = "dial tcp: lookup $host: no such host"
+    let why = failed("dial tcp: lookup $host: no such host")
     for ip in places {
         let place = std.sys.SocketAddr.from_ip(ip, port)
         let now = std.sys.Clock.now()
@@ -63,10 +66,10 @@ priv fn dial(host: str, port: u16, until: u64) -> (std.os.Fd, bool) needs { std.
         let tried = try std.sys.Net.connect(place, .Some(std.os.Timespec { sec: (left / SECOND).to_i64(), nsec: (left % SECOND).to_i64() }))
         match move tried {
             .Ok(fd) => return (fd, is_local(ip))
-            .Err(e) => { why = "dial tcp ${place.text()}: connect: ${io_text(e)}" }
+            .Err(e) => { why = io_failed("dial tcp ${place.text()}: connect: ", e) }
         }
     }
-    fail failed(why)
+    fail why
 }
 
 priv fn Line.keep(mut l: Line, move wire: Wire) needs { std.sys.Net } { close_wire(std.mem.replace<Wire>(mut l.wire, move wire)) }
@@ -92,28 +95,28 @@ priv fn Line.put(mut l: Line, text: str) needs { std.sys.Net, std.sys.Clock } fa
             let tx = std.bytes.Bytes.new()
             tx.push_bytes(bytes)
             let at: u64 = 0
-            let why: str = ""
-            while at < tx.len() && why == "" {
+            let why: Option<Failed> = .None
+            while at < tx.len() && why is .None {
                 let sent = try std.sys.Net.send_from(fd, tx, at)
                 match sent {
                     .Ok(n) => { at += n }
                     .Err(e) => {
                         if e.kind is .WouldBlock {
-                            if (try nap(l.until)) is .Err(_) { why = TIMED_OUT }
+                            if (try nap(l.until)) is .Err(_) { why = .Some(failed(TIMED_OUT)) }
                         } else {
-                            why = "write tcp: ${io_text(e)}"
+                            why = .Some(io_failed("write tcp: ", e))
                         }
                     }
                 }
             }
             l.keep(Wire.Plain { fd })
-            if why != "" { fail failed(why) }
+            if why is .Some(f) { fail f.clone() }
         }
         .Secure { stream } => {
             let at: u64 = 0
-            let why: str = ""
+            let why: Option<Failed> = .None
             let open = stream
-            while (at < bytes.len() || open.wants_write()) && why == "" {
+            while (at < bytes.len() || open.wants_write()) && why is .None {
                 let waits = false
                 if at < bytes.len() {
                     let (next, flow) = open.write(bytes[at..bytes.len()])
@@ -121,20 +124,20 @@ priv fn Line.put(mut l: Line, text: str) needs { std.sys.Net, std.sys.Clock } fa
                     match flow {
                         .Moved { n } => { at += n }
                         .Blocked => { waits = true }
-                        .Ended => { why = "EOF" }
-                        .Failed { error } => { why = tls_text(error) }
+                        .Ended => { why = .Some(failed("EOF")) }
+                        .Failed { error } => { why = .Some(tls_failed(error)) }
                     }
                 } else {
                     match open.flush() {
                         .Done => ()
                         .Pending => { waits = true }
-                        .Failed { error } => { why = tls_text(error) }
+                        .Failed { error } => { why = .Some(tls_failed(error)) }
                     }
                 }
-                if waits && (try nap(l.until)) is .Err(_) { why = TIMED_OUT }
+                if waits && (try nap(l.until)) is .Err(_) { why = .Some(failed(TIMED_OUT)) }
             }
             l.keep(Wire.Secure { stream: open })
-            if why != "" { fail failed(why) }
+            if why is .Some(f) { fail f.clone() }
         }
         .Gone => fail failed("the connection is closed")
     }
@@ -142,19 +145,19 @@ priv fn Line.put(mut l: Line, text: str) needs { std.sys.Net, std.sys.Clock } fa
 
 /// Reads what there is, and waits for it when there is nothing.
 priv fn Line.more(mut l: Line) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    let why: str = ""
+    let why: Option<Failed> = .None
     let before = l.got.len()
     match std.mem.replace<Wire>(mut l.wire, Wire.Gone) {
         .Plain { fd } => {
-            while l.got.len() == before && why == "" {
+            while l.got.len() == before && why is .None {
                 let read = try std.sys.Net.recv_upto(fd, mut l.got, 4096)
                 match read {
-                    .Ok(n) => { if n == 0 { why = "EOF" } }
+                    .Ok(n) => { if n == 0 { why = .Some(failed("EOF")) } }
                     .Err(e) => {
                         if e.kind is .WouldBlock {
-                            if (try nap(l.until)) is .Err(_) { why = TIMED_OUT }
+                            if (try nap(l.until)) is .Err(_) { why = .Some(failed(TIMED_OUT)) }
                         } else {
-                            why = "read tcp: ${io_text(e)}"
+                            why = .Some(io_failed("read tcp: ", e))
                         }
                     }
                 }
@@ -163,37 +166,37 @@ priv fn Line.more(mut l: Line) needs { std.sys.Net, std.sys.Clock } fails { Fail
         }
         .Secure { stream } => {
             let open = stream
-            while l.got.len() == before && why == "" {
+            while l.got.len() == before && why is .None {
                 let (next, flow) = open.read(mut l.got)
                 open = next
                 match flow {
                     .Moved { .. } => ()
-                    .Blocked => { if (try nap(l.until)) is .Err(_) { why = TIMED_OUT } }
-                    .Ended => { why = "EOF" }
-                    .Failed { error } => { why = tls_text(error) }
+                    .Blocked => { if (try nap(l.until)) is .Err(_) { why = .Some(failed(TIMED_OUT)) } }
+                    .Ended => { why = .Some(failed("EOF")) }
+                    .Failed { error } => { why = .Some(tls_failed(error)) }
                 }
             }
             l.keep(Wire.Secure { stream: open })
         }
-        .Gone => { why = "the connection is closed" }
+        .Gone => { why = .Some(failed("the connection is closed")) }
     }
-    if why != "" { fail failed(why) }
+    if why is .Some(f) { fail f.clone() }
 }
 
-priv fn tls_text(e: tls.Error) -> str {
+priv fn tls_failed(e: tls.Error) -> Failed {
     match e {
-        .Cert { fault, .. } => "tls: failed to verify certificate: $fault"
-        .Alert { code, .. } => "remote error: tls: alert $code"
-        .Protocol { rule, .. } => "tls: $rule"
-        .Truncated { .. } => "EOF"
-        .Io { fault } => io_text(fault)
+        .Cert { fault, .. } => failed("tls: failed to verify certificate: $fault")
+        .Alert { code, .. } => failed("remote error: tls: alert $code")
+        .Protocol { rule, .. } => failed("tls: $rule")
+        .Truncated { .. } => failed("EOF")
+        .Io { fault } => io_failed("", fault)
     }
 }
 
 /// Goes on with TLS, after checking that the server has a certificate for `host`.
 priv fn Line.secure(mut l: Line, host: str) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { Failed } {
     let name = tls.ServerName.parse(host) ?? fail failed("tls: $host isn't a name that a certificate can have")
-    let roots = try { tls.TrustStore.system()? } catch { e => fail failed(tls_text(e)) }
+    let roots = try { tls.TrustStore.system()? } catch { e => fail tls_failed(e) }
     let seed = std.sys.Random.bytes(32) ?? fail failed("no random numbers")
     if seed.len() != 32 { fail failed("no random numbers") }
     let config = tls.ClientConfig { server_name: name, roots }
@@ -206,7 +209,7 @@ priv fn Line.secure(mut l: Line, host: str) needs { std.sys.Net, std.sys.Clock, 
         .Gone => fail failed("the connection is closed")
     }
     loop {
-        match try { state.advance()? } catch { e => fail failed(tls_text(e)) } {
+        match try { state.advance()? } catch { e => fail tls_failed(e) } {
             .Open { stream } => {
                 l.keep(Wire.Secure { stream })
                 return
@@ -280,7 +283,7 @@ priv fn by_smtp(s: Server, m: Message) needs { std.sys.Net, std.sys.Dns, std.sys
     let blocking = try std.sys.Net.set_nonblocking(fd, true)
     let l = Line { wire: Wire.Plain { fd }, got: std.bytes.Bytes.new(), until }
     let done: Result<(), Failed> = match blocking {
-        .Err(e) => Result.Err(failed(io_text(e)))
+        .Err(e) => Result.Err(io_failed("", e))
         .Ok(_) => try converse(mut l, s, local, m, mime)
     }
     l.until = std.num.min(until, std.sys.Clock.now() + GOODBYE)

@@ -3,7 +3,12 @@ namespace mail
 // How a message is sent, and the layers that send it.
 
 @derive(Eq, Show)
-pub struct Failed { pub message: str }
+pub struct Failed {
+    pub message: str
+    /// The I/O error behind it, when a network operation failed. Its `path` has what a layer for `std.sys.Net` says about
+    /// a connection that it refuses.
+    pub io: Option<std.sys.IoError> = .None
+}
 
 priv fn failed(message: str) -> Failed { Failed { message: message.clone() } }
 
