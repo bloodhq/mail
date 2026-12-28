@@ -4,9 +4,30 @@ Builds MIME messages and sends them by SMTP or this computer's `sendmail`, for B
 
 STARTTLS and TLS go through Blood's own `tls` package, which is unaudited. Its authors say not to use it in production, and that covers logins and mail sent with this package over TLS.
 
-## Use
+## Install
 
-In `package.blood`, with the commit you want as `rev`:
+Blood asks you to approve what the package's own dependencies may use. Add this to your `package.blood` first:
+
+```blood
+grants: [
+    Grant { via: ["mail", "tls"], caps: [.Fs] }
+    Grant { via: ["mail", "tls.io"], caps: [.Fs, .Net] }
+]
+```
+
+Then install it from the command line or by hand.
+
+### Command line
+
+```bash
+blood pkg add github:benallfree/blood-mail@v0.1.0 --name mail --caps Clock,Fs,Net,Process,Random
+```
+
+This adds the package to `package.blood` and records the exact commit in `package.lock`.
+
+### By hand
+
+Add this to `package.blood`, next to the `grants`:
 
 ```blood
 deps: [
@@ -14,18 +35,16 @@ deps: [
         name: "mail"
         source: .Git {
             url: "https://github.com/benallfree/blood-mail.git"
-            rev: "COMMIT"
+            tag: "v0.1.0"
         }
         caps: [.Clock, .Fs, .Net, .Process, .Random]
     }
 ]
-grants: [
-    Grant { via: ["mail", "tls"], caps: [.Fs] }
-    Grant { via: ["mail", "tls.io"], caps: [.Fs, .Net] }
-]
 ```
 
 Then run `blood pkg lock`.
+
+## Use
 
 ```blood
 let message = mail.Message {
