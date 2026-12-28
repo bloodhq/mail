@@ -6,13 +6,17 @@ STARTTLS and TLS go through Blood's own `tls` package, which is unaudited. Its a
 
 ## Use
 
+In `package.blood`, with the commit you want as `rev`:
+
 ```blood
-deps: [Dep { name: "mail", source: .Git { url: "file:///Volumes/Code/repos/blood-mail", rev: "COMMIT" }, caps: [.Clock, .Fs, .Net, .Process, .Random] }]
+deps: [Dep { name: "mail", source: .Git { url: "https://github.com/benallfree/blood-mail.git", rev: "COMMIT" }, caps: [.Clock, .Fs, .Net, .Process, .Random] }]
 grants: [
     Grant { via: ["mail", "tls"], caps: [.Fs] }
     Grant { via: ["mail", "tls.io"], caps: [.Fs, .Net] }
 ]
 ```
+
+Then run `blood pkg lock`.
 
 ```blood
 let m = mail.Message {
@@ -72,10 +76,12 @@ blood test
 python3 tests/run.py
 ```
 
-The second builds [tests/consumer](tests/consumer) as a separate project that uses this package by `file://` address and the last commit. It sends messages to SMTP servers on 127.0.0.1 and to stand-ins for `sendmail`, and reads what arrives with Python's `email` package. It makes its own certificates with `openssl`. No message leaves the computer.
+The second builds [tests/consumer](tests/consumer) as a separate project that uses the last commit of this package. It sends messages to SMTP servers on 127.0.0.1 and to stand-ins for `sendmail`, and reads what arrives with Python's `email` package. It makes its own certificates with `openssl`. No message leaves the computer.
 
 Results on 2026-12-28 on a Mac with macOS 27.2: 13 unit tests and 21 SMTP and `sendmail` tests pass. A message with a 6 MB file took 0.17 s without TLS and 0.28 s with TLS, one run each, with a load average of about 71. It hasn't been tried with a real mail server or a real `sendmail`.
 
-## Origin
+## License
 
-The code comes from BloodBase, the Blood port of PocketOne: branch `bloodbase`, commit `a1a4dc8e3635e2f38e599deb96f36cd738857952`, files `src/mail.blood`, `src/smtp.blood` and `src/mail_tests.blood`. It follows PocketBase and the Go package mailyak; see [NOTICE](NOTICE). [CHANGES.md](CHANGES.md) lists what differs from that copy.
+[MIT](LICENSE). The message format and the SMTP errors follow PocketBase and the Go package mailyak, also under the MIT License; see [NOTICE](NOTICE).
+
+The code began in a Blood port of [PocketOne](https://github.com/pocketonehq/pocketone), at that port's commit `a1a4dc8e3635e2f38e599deb96f36cd738857952`.

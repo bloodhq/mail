@@ -5,7 +5,7 @@ script starts on 127.0.0.1 and to a stand-in for sendmail. Python's `email` pack
 It tests the last commit, not uncommitted changes. It needs Python 3.8, git and openssl, and Blood at ~/.blood/bin/blood
 or in $BLOOD. No message leaves this computer.
 
-  python3 tests/run.py [--keep] [-k TEXT]
+  python3 tests/run.py [--keep] [-k TEXT] [--url URL]
 """
 import argparse, base64, concurrent.futures, email, email.policy, email.utils, json, os, re, shutil, socket, ssl, stat
 import subprocess, sys, tempfile, threading, time
@@ -395,12 +395,13 @@ def certificates(root):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--keep", action="store_true", help="leave the temporary folder"); ap.add_argument("-k", default="", help="only tests with this in their name")
+    ap.add_argument("--url", default="", help="where to get the package, such as its address on GitHub")
     a = ap.parse_args()
     git = lambda *args: subprocess.run(["git", "-C", REPO, *args], check=True, stdout=subprocess.PIPE, timeout=20).stdout.decode().strip()
     commit = git("rev-parse", "HEAD")
     if git("status", "--porcelain", "--", "*.blood", "package.lock"): print("NOTE: uncommitted changes aren't tested")
-    # The address of the main checkout, as other projects write it.
-    url = "file://" + os.path.dirname(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
+    # This checkout, unless another address is given.
+    url = a.url or "file://" + os.path.dirname(git("rev-parse", "--path-format=absolute", "--git-common-dir"))
     root = tempfile.mkdtemp(prefix="blood-mail-")
     wrong = 0
     try:
