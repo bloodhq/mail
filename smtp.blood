@@ -284,7 +284,8 @@ priv fn by_smtp(s: Server, m: Message) needs { std.sys.Net, std.sys.Dns, std.sys
         .Ok(_) => try converse(mut l, s, local, m, mime)
     }
     l.until = std.num.min(until, std.sys.Clock.now() + GOODBYE)
-    let _ = try l.ask("QUIT", "221")
+    // The message is sent or refused by now, whatever the answer is.
+    let _ = l.ask("QUIT", "221") ?? ""
     l.close()
     done?
 }
@@ -307,7 +308,7 @@ priv fn hello(mut l: Line, name: str) -> Vec<str> needs { std.sys.Net, std.sys.C
 
 /// Whether the password may go to this server: anyone on the way can read it without TLS. `local` says whether the
 /// connection stays on this computer, so that a name can't lead elsewhere.
-fn may_log_in(secure: bool, host: str, local: bool) -> bool { secure || (local && (host == "localhost" || host == "127.0.0.1" || host == "::1")) }
+priv fn may_log_in(secure: bool, host: str, local: bool) -> bool { secure || (local && (host == "localhost" || host == "127.0.0.1" || host == "::1")) }
 
 priv fn converse(mut l: Line, s: Server, local: bool, m: Message, mime: str) needs { std.sys.Net, std.sys.TlsRoots, std.sys.Clock, std.sys.Random } fails { Failed } {
     let secure = s.tls is .Implicit
@@ -329,7 +330,7 @@ priv fn converse(mut l: Line, s: Server, local: bool, m: Message, mime: str) nee
         if !may_log_in(secure, s.host, local) { fail failed("unencrypted connection") }
         let known = try log_in(mut l, s.auth is .Login, s.user, s.password)
         if known is .Err(e) {
-            let _ = try l.ask("*", "501")
+            let _ = l.ask("*", "501") ?? ""
             fail e
         }
     }

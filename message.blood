@@ -138,7 +138,7 @@ priv fn word_q(charset: str, s: str) -> str {
         }
         for k in i..i + n {
             let c: u8 = bytes[k]
-            if c == ' ' { out.push("_") } else if direct { out.push_byte(c) } else { push_escaped(mut out, c) }
+            if c == ' ' { out.push("_") } else if direct { out.push_byte(c & 127) } else { push_escaped(mut out, c) }
         }
         used += size
         i += n
@@ -203,7 +203,7 @@ pub fn quoted_printable(s: str) -> str {
             line = ""
         }
         if direct {
-            line.push_byte(b)
+            line.push_byte(b & 127)
             cr = false
         } else {
             push_escaped(mut line, b)
@@ -386,7 +386,7 @@ priv fn named(key: str, name: str) -> str {
     if !needs_word(one) && one.len() <= 200 { return "$key=${quote(one)}" }
     let coded: str = ""
     for b in std.bytes.of_str(one) {
-        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '_' { coded.push_byte(b) } else { coded.push("%${hex(b.to_u32(), 2)}") }
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '_' { coded.push_byte(b & 127) } else { coded.push("%${hex(b.to_u32(), 2)}") }
     }
     if coded.len() <= PART { return "$key*=UTF-8''$coded" }
     let out: str = ""
@@ -442,7 +442,7 @@ priv fn random_from(letters: str, n: u64) -> str needs { std.sys.Random } fails 
     while out.len() < n {
         let bytes = std.sys.Random.bytes(n) ?? fail failed("no random numbers")
         if bytes.len() == 0 { fail failed("no random numbers") }
-        for b in bytes { if b.to_u64() < fair && out.len() < n { out.push_byte(letters.byte(b.to_u64() % letters.len())) } }
+        for b in bytes { if b.to_u64() < fair && out.len() < n { out.push_byte(letters.byte(b.to_u64() % letters.len()) & 127) } }
     }
     out
 }

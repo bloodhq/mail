@@ -21,7 +21,7 @@ class Smtp:
     being the end of the message); None as an answer means silence, and "" closes the connection."""
     def __init__(self, tls=None, context=None, offers=("8BITMIME", "AUTH PLAIN LOGIN"), refuse={}, refuse_to={}, questions=("Username:", "Password:"), slow=0, inject=b""):
         self.__dict__.update(tls=tls, context=context, offers=offers, refuse=refuse, refuse_to=refuse_to, questions=questions, slow=slow, inject=inject)
-        self.lines, self.mails, self.raw, self.logins, self.secure, self.connections = [], [], b"", [], [], 0
+        self.lines, self.mails, self.logins, self.secure, self.connections = [], [], [], [], 0
         self.socket = socket.create_server(("127.0.0.1", 0))
         self.port = self.socket.getsockname()[1]
         threading.Thread(target=self.accept, daemon=True).start()
@@ -54,7 +54,6 @@ class Smtp:
         def line():
             got = f.readline()
             if not got: raise StopIteration
-            self.raw += got
             return got
         if self.tls == "implicit": c, f = upgrade(c); secure = True
         else: f = c.makefile("rb")
@@ -93,10 +92,10 @@ class Smtp:
                 to.append(who); say("250 ok")
             elif word == "DATA":
                 say("354 go on")
-                raw = b""
-                while (row := line()) != b".\r\n": raw += row[1:] if row.startswith(b".") else row
+                rows = []
+                while (row := line()) != b".\r\n": rows.append(row[1:] if row.startswith(b".") else row)
                 if "END" in self.refuse: say(self.refuse["END"]); continue
-                self.mails.append({"from": sender, "to": to, "raw": raw})
+                self.mails.append({"from": sender, "to": to, "raw": b"".join(rows)})
                 say("250 kept")
             elif word == "QUIT": say("221 bye"); return
             elif word == "HELO": say("250 mail.test")
