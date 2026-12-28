@@ -1,0 +1,498 @@
+namespace mail
+
+// An email and its MIME text. The form follows PocketBase (tools/mailer and the mailyak package).
+
+pub struct Address {
+    pub name: str = ""
+    pub address: str
+}
+
+pub struct Message {
+    pub from: Address
+    pub to: Vec<Address>
+    pub subject: str
+    pub html: str
+    /// Made from `html` when empty.
+    pub text: str = ""
+    pub cc: Vec<Address> = []
+    /// They get the message, and it doesn't show them.
+    pub bcc: Vec<Address> = []
+    pub headers: Vec<(str, str)> = []
+    pub files: Vec<Attached> = []
+}
+
+pub struct Attached {
+    pub name: str
+    pub data: Vec<u8>
+    /// Whether the HTML shows it, by `cid:` and its `id`.
+    pub inline: bool = false
+    /// Its media type, such as `image/png`. Empty is `application/octet-stream`.
+    pub kind: str = ""
+    /// Its Content-ID. Empty is the name.
+    pub id: str = ""
+}
+
+/// Everyone the message goes to.
+pub fn Message.everyone(m: Message) -> Vec<Address> {
+    let out = m.to.clone()
+    for a in m.cc { out.push(a.clone()) }
+    for a in m.bcc { out.push(a.clone()) }
+    out
+}
+
+/// The value of one of `headers`, whatever the case of its name.
+pub fn Message.header(m: Message, name: str) -> Option<str> {
+    for h in m.headers { if h.0.eq_ignore_ascii_case(name) { return .Some(h.1.clone()) } }
+    .None
+}
+
+/// The data of a file as lines of base64.
+priv fn lines_of(data: [u8]) -> str {
+    let all = std.enc.base64_str(data, std.enc.Base64.Standard)
+    let out: str = ""
+    let i: u64 = 0
+    while i < all.len() {
+        let end = std.num.min(i + 60, all.len())
+        out.push(all[i..end])
+        if end == i + 60 { out.push("\r\n") }
+        i = end
+    }
+    out
+}
+
+const ATEXT_NOT: str = "()<>[]:;@\\,\""
+
+/// The address with its name, as a header has it (Go's `mail.Address.String`).
+pub fn Address.text(a: Address) -> str {
+    let at: Option<u64> = .None
+    for i in 0..a.address.len() { if a.address.byte(i) == '@' { at = .Some(i) } }
+    let local: str = match at { .Some(i) => a.address[0..i].clone(), .None => a.address.clone() }
+    let domain: str = match at { .Some(i) => a.address[i + 1..a.address.len()].clone(), .None => "" }
+    let plain = true
+    let bytes = std.bytes.of_str(local)
+    for i in 0..bytes.len() {
+        let b: u8 = bytes[i]
+        if b == '.' && i > 0 && bytes[i - 1] != '.' && i + 1 < bytes.len() { continue }
+        if b == '.' || b <= ' ' || b == 127 || std.bytes.of_str(ATEXT_NOT).contains(b) { plain = false }
+    }
+    if !plain { local = quoted(local) }
+    let out = "<$local@$domain>"
+    if a.name == "" { return out }
+    let simple = a.name.len() <= LONG
+    for b in std.bytes.of_str(a.name) { if (b < ' ' && b != '\t') || b > '~' { simple = false } }
+    if simple { return "${quoted(a.name)} $out" }
+    for b in std.bytes.of_str(a.name) { if std.bytes.of_str("\"#$$%&'(),.:;<>@[]^`{|}~").contains(b) { return "${word_b(a.name)} $out" } }
+    "${word_q("utf-8", a.name)} $out"
+}
+
+priv fn quoted(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    for b in std.bytes.of_str(s) {
+        if b == '"' || b == '\\' { out.push_byte('\\') }
+        if b == '\t' || (b >= ' ' && b != 127) { out.push_byte(b) }
+    }
+    out.push_byte('"')
+    out.into_str_lossy()
+}
+
+/// The addresses as text, with their names or without.
+pub fn address_list(all: [Address], names: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in all { out.push(if names && a.name != "" { a.text() } else { a.address.clone() }) }
+    out
+}
+
+/// What fits in one encoded word of a header.
+const WORD: u64 = 63
+
+priv fn needs_word(s: str) -> bool {
+    for b in std.bytes.of_str(s) { if (b < ' ' || b > '~') && b != '\t' { return true } }
+    false
+}
+
+/// A header's text: as it is, or encoded when it has more than ASCII.
+pub fn header_text(charset: str, s: str) -> str { if needs_word(s) { word_q(charset, s) } else { s.clone() } }
+
+priv fn push_escaped(mut out: str, b: u8) {
+    let digits = "0123456789ABCDEF"
+    let high = (b >> 4).to_u64()
+    let low = (b & 15).to_u64()
+    out.push("=${digits[high..high + 1]}${digits[low..low + 1]}")
+}
+
+priv fn word_q(charset: str, s: str) -> str {
+    let bytes = std.bytes.of_str(s)
+    let out: str = "=?$charset?q?"
+    let used: u64 = 0
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b: u8 = bytes[i]
+        let direct = b >= ' ' && b <= '~' && b != '=' && b != '?' && b != '_'
+        let n: u64 = 1
+        if !direct { while i + n < bytes.len() && !s.is_char_boundary(i + n) { n += 1 } }
+        let size = if direct { 1 } else { 3 * n }
+        if used + size > WORD {
+            out.push("?= =?$charset?q?")
+            used = 0
+        }
+        for k in i..i + n {
+            let c: u8 = bytes[k]
+            if c == ' ' { out.push("_") } else if direct { out.push_byte(c) } else { push_escaped(mut out, c) }
+        }
+        used += size
+        i += n
+    }
+    out.push("?=")
+    out
+}
+
+priv fn word_b(s: str) -> str {
+    let out: str = "=?utf-8?b?"
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let n: u64 = 1
+        while i + n < s.len() && !s.is_char_boundary(i + n) { n += 1 }
+        // 45 bytes are 60 letters in base64.
+        if i + n - from > 45 {
+            out.push("${std.enc.base64_str(std.bytes.of_str(s[from..i]), std.enc.Base64.Standard)}?= =?utf-8?b?")
+            from = i
+        }
+        i += n
+    }
+    out.push("${std.enc.base64_str(std.bytes.of_str(s[from..s.len()]), std.enc.Base64.Standard)}?=")
+    out
+}
+
+const LINE: u64 = 76
+
+priv fn end_line(mut out: str, mut line: str) {
+    if line.ends_with(" ") || line.ends_with("\t") {
+        let last: u8 = line.byte(line.len() - 1)
+        line = line[0..line.len() - 1].clone()
+        if LINE - 1 - line.len() < 3 {
+            out.push("$line=\r\n")
+            line = ""
+        }
+        push_escaped(mut line, last)
+    }
+    out.push(line)
+    line = ""
+}
+
+/// The text in the quoted-printable encoding.
+pub fn quoted_printable(s: str) -> str {
+    let out: str = ""
+    let line: str = ""
+    let cr = false
+    for b in std.bytes.of_str(s) {
+        if b == '\n' || b == '\r' {
+            if cr && b == '\n' {
+                cr = false
+                continue
+            }
+            if b == '\r' { cr = true }
+            end_line(mut out, mut line)
+            out.push("\r\n")
+            continue
+        }
+        let direct = (b >= ' ' && b <= '~' && b != '=') || b == '\t'
+        if line.len() + (if direct { 1 } else { 3 }) > LINE - 1 {
+            out.push("$line=\r\n")
+            line = ""
+        }
+        if direct {
+            line.push_byte(b)
+            cr = false
+        } else {
+            push_escaped(mut line, b)
+        }
+    }
+    end_line(mut out, mut line)
+    out
+}
+
+/// Without line breaks: a header's value can't start a new line.
+priv fn one_line(s: str) -> str { std.text.replace(std.text.replace(s, "\r", ""), "\n", "") }
+
+/// What a header's name can have: visible ASCII without `:`.
+priv fn header_name(s: str) -> str {
+    let out: str = ""
+    for b in std.bytes.of_str(s) { if b > ' ' && b <= '~' && b != ':' { out.push_byte(b) } }
+    out
+}
+
+/// The most that a line of a message can have, without its line break (RFC 5322).
+const MOST: u64 = 998
+/// The longest word that a header is left with. Longer ones are encoded, which divides them.
+const LONG: u64 = 900
+
+priv fn longest_word(s: str) -> u64 {
+    let most: u64 = 0
+    let from: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == ' ' { from = i + 1 }
+        most = std.num.max(most, i + 1 - from)
+    }
+    most
+}
+
+/// A header line. One that is too long goes on in more lines, which start with a space.
+priv fn header_line(name: str, value: str) -> str {
+    let all = "$name: $value"
+    if all.len() <= MOST { return "$all\r\n" }
+    let out: str = ""
+    let used: u64 = 0
+    // Where the word starts that wasn't added yet, with the space before it.
+    let from: u64 = 0
+    for i in name.len() + 2..all.len() + 1 {
+        if i < all.len() && all.byte(i) != ' ' { continue }
+        // A line of only spaces isn't allowed, so spaces in a row stay together.
+        if i < all.len() && i + 1 < all.len() && all.byte(i + 1) == ' ' { continue }
+        let size = i - from
+        if used > 0 && used + size > 78 {
+            out.push("\r\n")
+            used = 0
+        }
+        out.push(all[from..i])
+        used += size
+        from = i
+    }
+    "$out\r\n"
+}
+
+/// The value of a header as text, encoded when it has more than ASCII or a word too long for a line.
+priv fn encoded(s: str) -> str {
+    let one = one_line(s)
+    if longest_word(one) > LONG { word_q("UTF-8", one) } else { header_text("UTF-8", one) }
+}
+
+/// The address and name in the From header.
+priv fn sender(a: Address) -> str {
+    let address = one_line(a.address)
+    let name = one_line(a.name)
+    if name == "" { return address }
+    // These end a name that isn't in quotes.
+    for b in std.bytes.of_str(name) { if std.bytes.of_str("\"(),.:;<>@[]\\").contains(b) { return Address { name, address }.text() } }
+    "${encoded(name)} <$address>"
+}
+
+priv fn push_list(mut out: str, name: str, all: [Address]) {
+    let items: Vec<str> = []
+    for a in address_list(all, true) { if one_line(a) != "" { items.push(one_line(a)) } }
+    if items.len() == 0 { return }
+    let short = std.text.join(items, ",")
+    out.push(header_line(name, if name.len() + 2 + short.len() > MOST { std.text.join(items, ", ") } else { short }))
+}
+
+/// Why the message can't be sent, if there is something.
+pub fn Message.problem(m: Message) -> Option<str> {
+    let all = m.everyone()
+    if all.len() == 0 { return .Some("the message has no recipients") }
+    if m.from.address != "" && !sound(m.from.address) { return .Some("the sender's address ${quote(m.from.address)} isn't valid") }
+    for a in all { if !sound(a.address) { return .Some("the address ${quote(a.address)} isn't valid") } }
+    for h in m.headers {
+        if h.0 == "" || header_name(h.0) != h.0 { return .Some("the header name ${quote(h.0)} isn't valid") }
+        if h.0.eq_ignore_ascii_case("Bcc") { return .Some("a Bcc header would show those recipients; they go in `bcc`") }
+    }
+    .None
+}
+
+/// Whether an address can go in a command to a server and in a list of addresses without changing either.
+fn sound(address: str) -> bool {
+    let bytes = std.bytes.of_str(address)
+    // 64 before the `@` and 255 after it (RFC 5321).
+    if bytes.len() == 0 || bytes.len() > 320 || address.starts_with("@") || address.ends_with("@") { return false }
+    let quoted_part = false
+    let escaped = false
+    let at = false
+    for i in 0..bytes.len() {
+        let b: u8 = bytes[i]
+        if b < ' ' || b == 127 { return false }
+        if escaped {
+            escaped = false
+            continue
+        }
+        if quoted_part {
+            if b == '\\' { escaped = true }
+            if b == '"' {
+                quoted_part = false
+                if i + 1 >= bytes.len() || bytes[i + 1] != '@' { return false }
+            }
+            continue
+        }
+        if b == '"' && i == 0 { quoted_part = true } else if b == '@' {
+            if at { return false }
+            at = true
+        } else if (b == '[' || b == ']' || b == ':') && at { continue } else if b == ' ' || std.bytes.of_str(ATEXT_NOT).contains(b) { return false }
+    }
+    at && !quoted_part
+}
+
+/// A text in double quotes, with Go's escapes for what can't be shown.
+priv fn quote(text: str) -> str {
+    let out: str = "\""
+    let i: u64 = 0
+    while i < text.len() {
+        let n = std.text.scalar_len(text.byte(i))
+        let c = std.text.scalar_at(text, i)
+        if c == '"' || c == '\\' {
+            out.push("\\")
+            out.push(text[i..i + n])
+        } else if c == 8 {
+            out.push("\\b")
+        } else if c == 9 {
+            out.push("\\t")
+        } else if c == 10 {
+            out.push("\\n")
+        } else if c == 12 {
+            out.push("\\f")
+        } else if c == 13 {
+            out.push("\\r")
+        } else if c == 7 {
+            out.push("\\a")
+        } else if c == 11 {
+            out.push("\\v")
+        } else if c < 32 || c == 127 {
+            out.push("\\x${hex(c, 2)}")
+        } else if (c > 127 && c <= 160) || c == 0xAD || (c >= 0x2000 && c <= 0x200F) || (c >= 0x2028 && c <= 0x202F) || (c >= 0x205F && c <= 0x206F) || c == 0x3000 || c == 0xFEFF || (c >= 0xE000 && c <= 0xF8FF) {
+            out.push("\\u${hex(c, 4)}")
+        } else {
+            out.push(text[i..i + n])
+        }
+        i += n
+    }
+    out.push("\"")
+    out
+}
+
+priv fn hex(c: u32, width: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out: str = ""
+    for k in 0..width {
+        let d = ((c >> ((width - 1 - k) * 4).to_u32()) & 15).to_u64()
+        out.push(digits[d..d + 1])
+    }
+    out
+}
+
+/// `key=name` for a file. A name with more than ASCII goes in the form of RFC 2231, after one in ASCII.
+priv fn named(key: str, name: str) -> str {
+    let one = one_line(name)
+    if !needs_word(one) && one.len() <= 200 { return "$key=${quote(one)}" }
+    let plain: str = ""
+    let coded: str = ""
+    for b in std.bytes.of_str(one) {
+        let safe = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '_'
+        if safe {
+            plain.push_byte(b)
+            coded.push_byte(b)
+        } else {
+            if b < 128 || b >= 192 { plain.push("_") }
+            coded.push("%${hex(b.to_u32(), 2)}")
+        }
+    }
+    // In parts, so that no line is too long.
+    let out = "$key=\"${plain[0..std.num.min(plain.len(), 200)]}\""
+    let from: u64 = 0
+    let part: u64 = 0
+    while from < coded.len() {
+        let end = std.num.min(from + 60, coded.len())
+        // An escape stays in one part.
+        if end < coded.len() { if coded.byte(end - 1) == '%' { end -= 1 } else if coded.byte(end - 2) == '%' { end -= 2 } }
+        out.push(";\r\n\t$key*$part*=${if part == 0 { "UTF-8''" } else { "" }}${coded[from..end]}")
+        from = end
+        part += 1
+    }
+    out
+}
+
+/// What is between `<` and `>` in a Content-ID: other characters than visible ASCII are escaped as in an address.
+priv fn content_id(f: Attached) -> str {
+    let out: str = ""
+    for b in std.bytes.of_str(if f.id == "" { f.name } else { f.id }) {
+        if b > ' ' && b <= '~' && b != '<' && b != '>' { out.push_byte(b) } else { out.push("%${hex(b.to_u32(), 2)}") }
+    }
+    out
+}
+
+priv fn media_type(f: Attached) -> str {
+    let out: str = ""
+    for b in std.bytes.of_str(f.kind) { if b >= ' ' && b <= '~' { out.push_byte(b) } }
+    if out == "" { "application/octet-stream" } else { out }
+}
+
+priv fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// `Mon, 02 Jan 2006 15:04:05 +0000`
+priv fn date_text(t: std.time.Timestamp) -> str {
+    let u = std.time.utc(t)
+    let names = "JanFebMarAprMayJunJulAugSepOctNovDec"
+    let m = (u.date.month.to_u64() - 1) * 3
+    let day = u.date.day.to_u64()
+    "${std.time.weekday_short(std.time.weekday(u.date))}, ${two_digits(day)} ${names[m..m + 3]} ${u.date.year} ${two_digits(u.time.hour.to_u64())}:${two_digits(u.time.minute.to_u64())}:${two_digits(u.time.second.to_u64())} +0000"
+}
+
+const LETTERS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+/// `n` random characters of `letters`, which has at most 256.
+priv fn random_from(letters: str, n: u64) -> str needs { std.sys.Random } fails { Failed } {
+    let out: str = ""
+    // The bytes from here on would make the first letters more likely.
+    let fair = 256 - 256 % letters.len()
+    while out.len() < n {
+        let bytes = std.sys.Random.bytes(n) ?? fail failed("no random numbers")
+        if bytes.len() == 0 { fail failed("no random numbers") }
+        for b in bytes { if b.to_u64() < fair && out.len() < n { out.push_byte(letters.byte(b.to_u64() % letters.len())) } }
+    }
+    out
+}
+
+/// `<...@example.com>`, or nothing when the sender has no domain.
+priv fn message_id(from: str) -> str needs { std.sys.Random } fails { Failed } {
+    let at = std.text.rfind(from, "@") ?? return ""
+    if at + 1 == from.len() { "" } else { "<${random_from(LETTERS, 15)?}@${from[at + 1..from.len()]}>" }
+}
+
+priv fn boundary() -> str needs { std.sys.Random } fails { Failed } { random_from("0123456789abcdef", 60)? }
+
+/// The whole message, headers first, as an SMTP server gets it. It doesn't show who is in `bcc`.
+pub fn Message.mime(m: Message) -> str needs { std.sys.Clock, std.sys.Random } fails { Failed } {
+    let out = header_line("From", sender(m.from))
+    out.push("MIME-Version: 1.0\r\nDate: ${date_text(std.sys.Clock.wall())}\r\n")
+    out.push(header_line("Subject", encoded(m.subject)))
+    push_list(mut out, "To", m.to)
+    push_list(mut out, "CC", m.cc)
+    for h in m.headers {
+        let name = header_name(h.0)
+        if name != "" && !name.eq_ignore_ascii_case("Bcc") { out.push(header_line(name, encoded(h.1))) }
+    }
+    let id = if m.header("Message-ID").is_some() { "" } else { message_id(one_line(m.from.address))? }
+    if id != "" { out.push(header_line("Message-ID", encoded(id))) }
+    let text = if m.text == "" { plain_text(m.html) } else { m.text.clone() }
+    if text == "" && m.html == "" && m.files.len() == 0 {
+        out.push("\r\n")
+        return out
+    }
+    let outer = boundary()?
+    let inner = boundary()?
+    out.push("Content-Type: multipart/mixed;\r\n\tboundary=\"$outer\"; charset=UTF-8\r\n\r\n")
+    let has_text = text != "" || m.html != ""
+    if has_text { out.push("--$outer\r\nContent-Type: multipart/alternative;\r\n\tboundary=\"$inner\"\r\n\r\n") }
+    let first = true
+    for (kind, part) in [("text/plain", text), ("text/html", m.html.clone())] {
+        if part == "" { continue }
+        out.push("${if first { "" } else { "\r\n" }}--$inner\r\nContent-Transfer-Encoding: quoted-printable\r\nContent-Type: $kind; charset=UTF-8\r\n\r\n${quoted_printable(part)}")
+        first = false
+    }
+    if has_text { out.push("\r\n--$inner--\r\n") }
+    for i in 0..m.files.len() {
+        let f = m.files[i]
+        let place = if f.inline { "inline" } else { "attachment" }
+        let names = "${named("filename", f.name)}; ${named("name", f.name)}"
+        out.push("${if has_text || i > 0 { "\r\n" } else { "" }}--$outer\r\nContent-Disposition: $place;\r\n\t$names\r\nContent-ID: <${content_id(f)}>\r\nContent-Transfer-Encoding: base64\r\nContent-Type: ${media_type(f)};\r\n\t$names\r\n\r\n${lines_of(f.data)}")
+    }
+    out.push("\r\n--$outer--\r\n")
+    out
+}

@@ -1,0 +1,104 @@
+namespace mail
+
+// How a message is sent, and the layers that send it.
+
+@derive(Eq, Show)
+pub struct Failed { pub message: str }
+
+priv fn failed(message: str) -> Failed { Failed { message: message.clone() } }
+
+/// When a connection to an SMTP server is encrypted.
+@derive(Eq, Show, Copy)
+pub enum Tls {
+    /// With STARTTLS, and it fails when the server doesn't offer that.
+    Required
+    /// With STARTTLS when the server offers it. Someone on the way can hide the offer; then there is no login, unless
+    /// the server is on this computer, and the message goes unencrypted.
+    IfOffered
+    /// From the start, as on port 465.
+    Implicit
+    /// Never.
+    Never
+}
+
+@derive(Eq, Show, Copy)
+pub enum Auth {
+    Plain
+    Login
+}
+
+pub struct Server {
+    pub host: str
+    pub port: u16 = 587
+    pub tls: Tls = .Required
+    /// There is no login when `user` and `password` are empty.
+    pub user: str = ""
+    pub password: str = ""
+    pub auth: Auth = .Plain
+    /// This computer's name for EHLO. Empty is `localhost`.
+    pub local_name: str = ""
+    /// It gives up after so many seconds, from the connection to the end. Looking up the host's name isn't in that.
+    pub seconds: u64 = 60
+}
+
+pub struct Sendmail {
+    /// The program's path. Empty is `/usr/sbin/sendmail` or `/usr/bin/sendmail`.
+    pub program: str = ""
+    pub seconds: u64 = 60
+}
+
+/// Where messages go.
+pub enum Route {
+    Smtp(Server)
+    Sendmail(Sendmail)
+}
+
+pub shareable service Mailer {
+    fn send(route: Route, m: Message) fails { Failed };
+}
+
+pub layer Sender: Mailer needs { std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Clock, std.sys.Random, std.sys.Process, std.sys.Fs } {
+    fn send(route: Route, m: Message) fails { Failed } {
+        if m.problem() is .Some(why) { fail failed(why) }
+        match route {
+            .Smtp(s) => by_smtp(s, m)?
+            .Sendmail(s) => by_sendmail(s, m)?
+        }
+    }
+}
+
+/// Sends nothing, for tests.
+pub layer NoMail: Mailer {
+    fn send(_route: Route, _m: Message) fails { Failed } {}
+}
+
+/// Keeps the messages, for tests.
+pub layer Outbox(sent: std.sync.Channel<Message>): Mailer {
+    fn send(_route: Route, m: Message) fails { Failed } { let _ = sent.send(m.clone()) }
+}
+
+/// The most seconds that a sending can take: a day.
+const LONGEST: u64 = 86400
+
+priv fn by_sendmail(s: Sendmail, m: Message) needs { std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Random } fails { Failed } {
+    if s.seconds == 0 { fail failed(TIMED_OUT) }
+    let program = s.program.clone()
+    for path in ["/usr/sbin/sendmail", "/usr/bin/sendmail"] { if program == "" && (std.sys.Fs.exists(path) ?? false) { program = path.clone() } }
+    if program == "" { fail failed("failed to locate a sendmail executable path") }
+    // A program on this computer reads lines that end as the system's do. The parts are encoded, so this changes no text.
+    let mime = std.text.replace(m.mime()?, "\r\n", "\n")
+    let cmd = std.sys.command(program)
+    std.sys.arg(mut cmd, "-i")
+    // The recipients are arguments, so the message needs no Bcc header; after `--` none of them is an option.
+    std.sys.arg(mut cmd, "--")
+    for a in m.everyone() { std.sys.arg(mut cmd, a.address) }
+    std.sys.timeout(mut cmd, std.num.min(s.seconds, LONGEST) * SECOND)
+    let child = std.sys.spawn_stdin(cmd) ?? fail failed("can't start $program")
+    let written = try child.write_all(std.bytes.of_str(mime))
+    let ended = child.close_exit() ?? fail failed("$program didn't finish")
+    match ended {
+        .Code { code } => { if code != 0 { fail failed("exit status $code") } }
+        _ => fail failed("$program was stopped")
+    }
+    if written is .Err(_) { fail failed("$program didn't read the message") }
+}

@@ -1,0 +1,109 @@
+namespace consumer
+
+// consumer CASES: sends each message of a JSON file, and prints `ok` or why it failed, one line for each. A case can name
+// a file with the certificates to trust in place of the system's.
+
+@derive(std.Json)
+struct Person {
+    name: str
+    address: str
+}
+
+@derive(std.Json)
+struct File {
+    name: str
+    data: str
+    inline: bool
+    kind: str
+    id: str
+}
+
+@derive(std.Json)
+struct Header {
+    name: str
+    value: str
+}
+
+@derive(std.Json)
+struct Case {
+    sendmail: str
+    host: str
+    port: u64
+    tls: str
+    user: str
+    password: str
+    auth: str
+    local_name: str
+    seconds: u64
+    roots: str
+    from: Person
+    to: Vec<Person>
+    cc: Vec<Person>
+    bcc: Vec<Person>
+    subject: str
+    html: str
+    text: str
+    headers: Vec<Header>
+    files: Vec<File>
+}
+
+/// Trusts the certificates in a file.
+layer Roots(path: str): std.sys.TlsRoots needs { std.sys.Fs } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        let pem = std.bytes.Bytes.new()
+        pem.push_bytes(std.sys.Fs.read(path)?)
+        std.sys.RootSource.Pem { bytes: pem }
+    }
+}
+
+fn people(all: Vec<Person>) -> Vec<mail.Address> { all.map({ p => mail.Address { name: p.name.clone(), address: p.address.clone() } }) }
+
+fn message(c: Case) -> mail.Message {
+    let files: Vec<mail.Attached> = []
+    for f in c.files {
+        let data = std.enc.base64_decode_vec(std.bytes.of_str(f.data), std.enc.Base64.Standard) ?? []
+        files.push(mail.Attached { name: f.name.clone(), data, inline: f.inline, kind: f.kind.clone(), id: f.id.clone() })
+    }
+    mail.Message {
+        from: mail.Address { name: c.from.name.clone(), address: c.from.address.clone() }
+        to: people(c.to)
+        cc: people(c.cc)
+        bcc: people(c.bcc)
+        subject: c.subject.clone()
+        html: c.html.clone()
+        text: c.text.clone()
+        headers: c.headers.map({ h => (h.name.clone(), h.value.clone()) })
+        files
+    }
+}
+
+fn route(c: Case) -> mail.Route {
+    if c.sendmail != "" { return .Sendmail(mail.Sendmail { program: c.sendmail.clone(), seconds: c.seconds }) }
+    .Smtp(mail.Server {
+        host: c.host.clone()
+        port: c.port.to_u16()
+        tls: if c.tls == "implicit" { .Implicit } else if c.tls == "never" { .Never } else if c.tls == "if offered" { .IfOffered } else { .Required }
+        user: c.user.clone()
+        password: c.password.clone()
+        auth: if c.auth == "login" { .Login } else { .Plain }
+        local_name: c.local_name.clone()
+        seconds: c.seconds
+    })
+}
+
+fn said(r: Result<(), mail.Failed>) -> str { match r { .Ok(_) => "ok", .Err(e) => "failed: ${e.message}" } }
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Host } {
+        let all = std.json.decode<Vec<Case>>(std.sys.Fs.read_text(std.os.args()[0])?)?
+        for c in all {
+            let out: str = ""
+            if c.roots == "" {
+                provide { mail.Sender } { out = said(try mail.Mailer.send(route(c), message(c))) }
+            } else {
+                provide { Roots(c.roots.clone()), mail.Sender } { out = said(try mail.Mailer.send(route(c), message(c))) }
+            }
+            std.sys.Stdio.write_out("${std.text.replace(out, "\n", " / ")}\n")?
+        }
+    }
+}

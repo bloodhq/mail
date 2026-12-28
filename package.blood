@@ -1,0 +1,14 @@
+/// Builds MIME messages and sends them by SMTP or `sendmail`. TLS goes through Blood's `tls` package, which is unaudited.
+Package {
+    name: "mail"
+    version: "0.1.0"
+    src: "."
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
+    toolchain: "0.0.25"
+    caps: [.Clock, .Fs, .Net, .Process, .Random]
+    deps: [
+        Dep { name: "html", source: .Blood }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

@@ -1,0 +1,384 @@
+namespace mail
+
+// The conversation with an SMTP server.
+
+priv enum Wire {
+    Plain { fd: std.os.Fd }
+    Secure { stream: tls.io.Stream }
+    Gone
+}
+
+priv struct Line {
+    wire: Wire
+    /// What came in and wasn't read yet.
+    got: std.bytes.Bytes
+    until: u64
+}
+
+const TIMED_OUT: str = "i/o timeout"
+const SECOND: u64 = 1000000000
+
+/// Whether an address is this computer's own: 127.0.0.0/8 or ::1.
+priv fn is_local(ip: std.sys.IpAddr) -> bool {
+    let text = std.sys.SocketAddr.from_ip(ip, 1).text()
+    text.starts_with("127.") || text == "[::1]:1"
+}
+
+priv fn nap(until: u64) needs { std.sys.Clock } fails { Failed } {
+    if std.sys.Clock.now() >= until { fail failed(TIMED_OUT) }
+    std.sys.Clock.sleep(std.time.millis(1))
+}
+
+priv fn io_text(e: std.sys.IoError) -> str {
+    match e.kind {
+        .TimedOut => "operation timed out"
+        .BrokenPipe => "broken pipe"
+        .UnexpectedEof => "unexpected EOF"
+        .Denied => "permission denied"
+        .Other { code } => if code == 61 || code == 111 { "connection refused" } else if code == 54 || code == 104 { "connection reset by peer" } else if code == 65 || code == 113 { "no route to host" } else { "error $code" }
+        _ => "the connection failed"
+    }
+}
+
+/// The connection, and whether it stays on this computer.
+priv fn dial(host: str, port: u16, until: u64) -> (std.os.Fd, bool) needs { std.sys.Net, std.sys.Dns, std.sys.Clock } fails { Failed } {
+    let places: Vec<std.sys.IpAddr> = []
+    let known = try std.sys.IpAddr.parse(host)
+    match known {
+        .Ok(ip) => places.push(ip)
+        .Err(_) => {
+            let names = std.sys.Dns.resolve(host) ?? fail failed("dial tcp: lookup $host: no such host")
+            for n in names {
+                let one = try std.sys.IpAddr.parse(n)
+                if one is .Ok(ip) { places.push(ip) }
+            }
+        }
+    }
+    let why = "dial tcp: lookup $host: no such host"
+    for ip in places {
+        let place = std.sys.SocketAddr.from_ip(ip, port)
+        let now = std.sys.Clock.now()
+        if now >= until { fail failed("dial tcp ${place.text()}: $TIMED_OUT") }
+        let left = until - now
+        let tried = try std.sys.Net.connect(place, .Some(std.os.Timespec { sec: (left / SECOND).to_i64(), nsec: (left % SECOND).to_i64() }))
+        match move tried {
+            .Ok(fd) => return (fd, is_local(ip))
+            .Err(e) => { why = "dial tcp ${place.text()}: connect: ${io_text(e)}" }
+        }
+    }
+    fail failed(why)
+}
+
+priv fn Line.keep(mut l: Line, move wire: Wire) needs { std.sys.Net } { close_wire(std.mem.replace<Wire>(mut l.wire, move wire)) }
+
+priv fn Line.close(move l: Line) needs { std.sys.Net } {
+    let Line { wire, .. } = l
+    close_wire(move wire)
+}
+
+priv fn close_wire(move wire: Wire) needs { std.sys.Net } {
+    match move wire {
+        .Plain { fd } => std.sys.Net.close_quiet(move fd)
+        .Secure { stream } => stream.close()
+        .Gone => ()
+    }
+}
+
+/// Sends all of it.
+priv fn Line.put(mut l: Line, text: str) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let bytes = std.bytes.of_str(text)
+    match std.mem.replace<Wire>(mut l.wire, Wire.Gone) {
+        .Plain { fd } => {
+            let tx = std.bytes.Bytes.new()
+            tx.push_bytes(bytes)
+            let at: u64 = 0
+            let why: str = ""
+            while at < tx.len() && why == "" {
+                let sent = try std.sys.Net.send_from(fd, tx, at)
+                match sent {
+                    .Ok(n) => { at += n }
+                    .Err(e) => {
+                        if e.kind is .WouldBlock {
+                            if (try nap(l.until)) is .Err(_) { why = TIMED_OUT }
+                        } else {
+                            why = "write tcp: ${io_text(e)}"
+                        }
+                    }
+                }
+            }
+            l.keep(Wire.Plain { fd })
+            if why != "" { fail failed(why) }
+        }
+        .Secure { stream } => {
+            let at: u64 = 0
+            let why: str = ""
+            let open = stream
+            while (at < bytes.len() || open.wants_write()) && why == "" {
+                let waits = false
+                if at < bytes.len() {
+                    let (next, flow) = open.write(bytes[at..bytes.len()])
+                    open = next
+                    match flow {
+                        .Moved { n } => { at += n }
+                        .Blocked => { waits = true }
+                        .Ended => { why = "EOF" }
+                        .Failed { error } => { why = tls_text(error) }
+                    }
+                } else {
+                    match open.flush() {
+                        .Done => ()
+                        .Pending => { waits = true }
+                        .Failed { error } => { why = tls_text(error) }
+                    }
+                }
+                if waits && (try nap(l.until)) is .Err(_) { why = TIMED_OUT }
+            }
+            l.keep(Wire.Secure { stream: open })
+            if why != "" { fail failed(why) }
+        }
+        .Gone => fail failed("the connection is closed")
+    }
+}
+
+/// Reads what there is, and waits for it when there is nothing.
+priv fn Line.more(mut l: Line) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let why: str = ""
+    let before = l.got.len()
+    match std.mem.replace<Wire>(mut l.wire, Wire.Gone) {
+        .Plain { fd } => {
+            while l.got.len() == before && why == "" {
+                let read = try std.sys.Net.recv_upto(fd, mut l.got, 4096)
+                match read {
+                    .Ok(n) => { if n == 0 { why = "EOF" } }
+                    .Err(e) => {
+                        if e.kind is .WouldBlock {
+                            if (try nap(l.until)) is .Err(_) { why = TIMED_OUT }
+                        } else {
+                            why = "read tcp: ${io_text(e)}"
+                        }
+                    }
+                }
+            }
+            l.keep(Wire.Plain { fd })
+        }
+        .Secure { stream } => {
+            let open = stream
+            while l.got.len() == before && why == "" {
+                let (next, flow) = open.read(mut l.got)
+                open = next
+                match flow {
+                    .Moved { .. } => ()
+                    .Blocked => { if (try nap(l.until)) is .Err(_) { why = TIMED_OUT } }
+                    .Ended => { why = "EOF" }
+                    .Failed { error } => { why = tls_text(error) }
+                }
+            }
+            l.keep(Wire.Secure { stream: open })
+        }
+        .Gone => { why = "the connection is closed" }
+    }
+    if why != "" { fail failed(why) }
+}
+
+priv fn tls_text(e: tls.Error) -> str {
+    match e {
+        .Cert { fault, .. } => "tls: failed to verify certificate: $fault"
+        .Alert { code, .. } => "remote error: tls: alert $code"
+        .Protocol { rule, .. } => "tls: $rule"
+        .Truncated { .. } => "EOF"
+        .Io { fault } => io_text(fault)
+    }
+}
+
+/// Goes on with TLS, after checking that the server has a certificate for `host`.
+priv fn Line.secure(mut l: Line, host: str) needs { std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { Failed } {
+    let name = tls.ServerName.parse(host) ?? fail failed("tls: $host isn't a name that a certificate can have")
+    let roots = try { tls.TrustStore.system()? } catch { e => fail failed(tls_text(e)) }
+    let seed = std.sys.Random.bytes(32) ?? fail failed("no random numbers")
+    if seed.len() != 32 { fail failed("no random numbers") }
+    let config = tls.ClientConfig { server_name: name, roots }
+    let state = match std.mem.replace<Wire>(mut l.wire, Wire.Gone) {
+        .Plain { fd } => tls.io.Handshake.client_manual(move config, move fd, tls.array32(seed), std.sys.Clock.wall())
+        .Secure { stream } => {
+            stream.close()
+            fail failed("tls: the connection is already secure")
+        }
+        .Gone => fail failed("the connection is closed")
+    }
+    loop {
+        match try { state.advance()? } catch { e => fail failed(tls_text(e)) } {
+            .Open { stream } => {
+                l.keep(Wire.Secure { stream })
+                return
+            }
+            .Waiting { hs } => {
+                if (try nap(l.until)) is .Err(e) {
+                    hs.close()
+                    fail e
+                }
+                state = hs
+            }
+        }
+    }
+}
+
+/// The server's next answer, all its lines. It has to start with `want`, such as `25` for 250 to 259.
+priv fn Line.answer(mut l: Line, want: str) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let out: str = ""
+    loop {
+        let line = l.next_line()?
+        if line.len() < 4 || (line.byte(3) != ' ' && line.byte(3) != '-') || !line.is_char_boundary(3) {
+            if line.len() != 3 { fail failed("short response: ${quote(line)}") }
+            line.push(" ")
+        }
+        let code: str = line[0..3].clone()
+        out.push(line[4..line.len()])
+        if line.byte(3) == ' ' {
+            if !code.starts_with(want) { fail refusal("$code $out") }
+            return "$code $out"
+        }
+        out.push("\n")
+        if out.len() > 65536 { fail failed("the server's answer is too long") }
+    }
+}
+
+/// An answer of the server as an error.
+priv fn refusal(said: str) -> Failed { failed("${said[0..3]} ${quote(said[4..said.len()])}") }
+
+priv fn Line.next_line(mut l: Line) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    loop {
+        let bytes = l.got.view_of()
+        let end = std.bytes.find_byte(bytes, 0, bytes.len(), '\n')
+        if end < bytes.len() {
+            let line = std.text.from_utf8_lossy(bytes[0..end])
+            l.got.consume(end + 1)
+            if line.ends_with("\r") { line = line[0..line.len() - 1].clone() }
+            return line
+        }
+        if bytes.len() > 65536 { fail failed("the server's answer is too long") }
+        l.more()?
+    }
+}
+
+priv fn Line.ask(mut l: Line, text: str, want: str) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    if text.contains("\r") || text.contains("\n") { fail failed("smtp: A line must not contain CR or LF") }
+    l.put("$text\r\n")?
+    l.answer(want)?
+}
+
+// ---- SMTP ------------------------------------------------------------------------------------
+
+/// How long the goodbye after a message may take.
+const GOODBYE: u64 = 5 * SECOND
+
+priv fn by_smtp(s: Server, m: Message) needs { std.sys.Net, std.sys.Dns, std.sys.TlsRoots, std.sys.Clock, std.sys.Random } fails { Failed } {
+    if s.port == 0 { fail failed("dial tcp: address 0: invalid port") }
+    if s.seconds == 0 { fail failed(TIMED_OUT) }
+    let mime = m.mime()?
+    let until = std.sys.Clock.now() + std.num.min(s.seconds, LONGEST) * SECOND
+    let (fd, local) = dial(s.host, s.port, until)?
+    let blocking = try std.sys.Net.set_nonblocking(fd, true)
+    let l = Line { wire: Wire.Plain { fd }, got: std.bytes.Bytes.new(), until }
+    let done: Result<(), Failed> = match blocking {
+        .Err(e) => Result.Err(failed(io_text(e)))
+        .Ok(_) => try converse(mut l, s, local, m, mime)
+    }
+    l.until = std.num.min(until, std.sys.Clock.now() + GOODBYE)
+    let _ = try l.ask("QUIT", "221")
+    l.close()
+    done?
+}
+
+/// EHLO, or HELO for a server that doesn't know it. Returns what the server can do.
+priv fn hello(mut l: Line, name: str) -> Vec<str> needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let said = try l.ask("EHLO $name", "250")
+    match said {
+        .Ok(text) => {
+            let out: Vec<str> = []
+            for line in text.split("\n") { out.push(std.text.ascii_upper_str(line.split(" ")[0])) }
+            out
+        }
+        .Err(_) => {
+            let _ = l.ask("HELO $name", "250")?
+            []
+        }
+    }
+}
+
+/// Whether the password may go to this server: anyone on the way can read it without TLS. `local` says whether the
+/// connection stays on this computer, so that a name can't lead elsewhere.
+fn may_log_in(secure: bool, host: str, local: bool) -> bool { secure || (local && (host == "localhost" || host == "127.0.0.1" || host == "::1")) }
+
+priv fn converse(mut l: Line, s: Server, local: bool, m: Message, mime: str) needs { std.sys.Net, std.sys.TlsRoots, std.sys.Clock, std.sys.Random } fails { Failed } {
+    let secure = s.tls is .Implicit
+    if secure { l.secure(s.host)? }
+    let _ = l.answer("220")?
+    let name = if s.local_name == "" { "localhost" } else { s.local_name.clone() }
+    let can = hello(mut l, name)?
+    let offered = can.contains("STARTTLS")
+    if s.tls is .Required && !offered { fail failed("the server doesn't offer STARTTLS") }
+    if offered && (s.tls is .Required || s.tls is .IfOffered) {
+        let _ = l.ask("STARTTLS", "220")?
+        // Anything after that answer isn't from the server that the certificate is for.
+        l.got.clear()
+        l.secure(s.host)?
+        secure = true
+        can = hello(mut l, name)?
+    }
+    if s.user != "" || s.password != "" {
+        if !may_log_in(secure, s.host, local) { fail failed("unencrypted connection") }
+        let known = try log_in(mut l, s.auth is .Login, s.user, s.password)
+        if known is .Err(e) {
+            let _ = try l.ask("*", "501")
+            fail e
+        }
+    }
+    let extra = "${if can.contains("8BITMIME") { " BODY=8BITMIME" } else { "" }}${if can.contains("SMTPUTF8") { " SMTPUTF8" } else { "" }}"
+    let _ = l.ask("MAIL FROM:<${m.from.address}>$extra", "250")?
+    for a in m.everyone() { let _ = l.ask("RCPT TO:<${a.address}>", "25")? }
+    let _ = l.ask("DATA", "354")?
+    l.put(dotted(mime))?
+    let _ = l.answer("250")?
+}
+
+/// The text of a message as DATA sends it: a dot at the start of a line is doubled, and a line with one dot ends it.
+pub fn dotted(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16)
+    let start = true
+    let last: u8 = 0
+    for b in std.bytes.of_str(s) {
+        if start && b == '.' { out.push_byte('.') }
+        if b == '\n' && last != '\r' { out.push_byte('\r') }
+        out.push_byte(b)
+        start = b == '\n'
+        last = b
+    }
+    if !start { out.push_str("\r\n") }
+    out.push_str(".\r\n")
+    out.into_str_lossy()
+}
+
+priv fn b64(s: str) -> str { std.enc.base64_str(std.bytes.of_str(s), std.enc.Base64.Standard) }
+
+/// What the LOGIN method answers to the server's question, if it knows it.
+pub fn login_answer(question: str, user: str, password: str) -> Option<str> {
+    let q = std.text.ascii_lower_str(question)
+    if q == "username:" { return .Some(user.clone()) }
+    if q == "password:" { return .Some(password.clone()) }
+    .None
+}
+
+priv fn log_in(mut l: Line, by_login: bool, user: str, password: str) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    if !by_login {
+        let said = l.ask("AUTH PLAIN ${b64("\0$user\0$password")}", "")?
+        if !said.starts_with("235") { fail failed(if said.starts_with("334") { "unexpected server challenge" } else { refusal(said).message }) }
+        return
+    }
+    let said = l.ask("AUTH LOGIN", "")?
+    while said.starts_with("334") {
+        let raw = std.enc.base64_decode_vec(std.bytes.of_str(said[4..said.len()].trim()), std.enc.Base64.Standard) ?? fail failed("illegal base64 data")
+        let .Some(reply) = login_answer(std.text.from_utf8_lossy(raw), user, password) else { fail failed("unexpected server challenge") }
+        said = l.ask(b64(reply), "")?
+    }
+    if !said.starts_with("235") { fail refusal(said) }
+}

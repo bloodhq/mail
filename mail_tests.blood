@@ -1,0 +1,174 @@
+namespace mail
+
+// Go: TestHTML2Text
+test "the text of an HTML page" {
+    for (page, want) in [
+        ("", "")
+        ("ab  c", "ab c")
+        ("<!-- test html comment -->", "")
+        ("<!-- test html comment -->   a   ", "a")
+        ("<span>a</span>b<span>c</span>", "abc")
+        ("<a href=\"a/b/c\">test</span>", "[test](a/b/c)")
+        ("<a href=\"\">test</span>", "[test]")
+        ("<span>a</span>  <span>b</span>", "a b")
+        ("<span>a</span>   b   <span>c</span>", "a b c")
+        ("<span>a</span>   b   <div>c</div>", "a b \r\nc")
+        ("\n\t\t\t\t<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">\n\t\t\t\t<html xmlns=\"http://www.w3.org/1999/xhtml\">\n\t\t\t\t<head>\n\t\t\t\t    <meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\" />\n\t\t\t\t    <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\" />\n\t\t\t\t    <style>\n\t\t\t\t        body {\n\t\t\t\t            padding: 0;\n\t\t\t\t        }\n\t\t\t\t    </style>\n\t\t\t\t</head>\n\t\t\t\t<body>\n\t\t\t\t\t<!-- test html comment -->\n\t\t\t\t\t<style>\n\t\t\t\t\t    body {\n\t\t\t\t\t        padding: 0;\n\t\t\t\t\t    }\n\t\t\t\t\t</style>\n\t\t\t\t    <div class=\"wrapper\">\n\t\t\t\t        <div class=\"content\">\n\t\t\t\t            <p>Lorem ipsum</p>\n\t\t\t\t            <p>Dolor sit amet</p>\n\t\t\t\t            <p>\n\t\t\t\t            \t<a href=\"a/b/c\">Verify</a>\n\t\t\t\t            </p>\n\t\t\t\t            <br>\n\t\t\t\t            <p>\n\t\t\t\t            \t<a href=\"a/b/c\"><strong>Verify2.1</strong> <strong>Verify2.2</strong></a>\n\t\t\t\t            </p>\n\t\t\t\t            <br>\n\t\t\t\t            <br>\n\t\t\t\t            <div>\n\t\t\t\t            \t<div>\n\t\t\t\t            \t\t<div>\n\t\t\t\t\t\t\t            <ul>\n\t\t\t\t\t\t\t            \t<li>ul.test1</li>\n\t\t\t\t\t\t\t            \t<li>ul.test2</li>\n\t\t\t\t\t\t\t            \t<li>ul.test3</li>\n\t\t\t\t\t\t\t            </ul>\n\t\t\t\t\t\t\t            <ol>\n\t\t\t\t\t\t\t            \t<li>ol.test1</li>\n\t\t\t\t\t\t\t            \t<li>ol.test2</li>\n\t\t\t\t\t\t\t            \t<li>ol.test3</li>\n\t\t\t\t\t\t\t            </ol>\n\t\t\t\t            \t\t</div>\n\t\t\t\t            \t</div>\n\t\t\t\t            </div>\n\t\t\t\t            <select>\n\t\t\t\t            \t<option>Option 1</option>\n\t\t\t\t            \t<option>Option 2</option>\n\t\t\t\t            </select>\n\t\t\t\t            <textarea>test</textarea>\n\t\t\t\t            <input type=\"text\" value=\"test\" />\n\t\t\t\t            <button>test</button>\n\t\t\t\t            <p>\n\t\t\t\t                Thanks,<br/>\n\t\t\t\t                PocketBase team\n\t\t\t\t            </p>\n\t\t\t\t        </div>\n\t\t\t\t    </div>\n\t\t\t\t</body>\n\t\t\t\t</html>\n\t\t\t", "Lorem ipsum \r\nDolor sit amet \r\n[Verify](a/b/c)  \r\n[Verify2.1 Verify2.2](a/b/c)  \r\n\r\n- ul.test1 \r\n- ul.test2 \r\n- ul.test3  \r\n- ol.test1 \r\n- ol.test2 \r\n- ol.test3         \r\nThanks,\r\nPocketBase team")
+        ("<a href='x'>one<a href=y>two</a>", "[one](x)[two](y)")
+        ("a < b &amp; c", "a < b & c")
+        ("<title>t</title><script>if (a < b) { x = '</p>' }</script><p>one", "t\r\none")
+        ("one<!-- a > b -->two</x>three", "onetwothree")
+        ("<br>one<br><br>two<", "one\r\n\r\ntwo<")
+    ] { assert plain_text(page) == want }
+}
+
+// Go: TestAddressesToStrings
+test "addresses" {
+    let john = Address { name: "John Doe", address: "test1@example.com" }
+    let jane = Address { name: "Jane Doe", address: "test2@example.com" }
+    let nameless = Address { address: "test2@example.com" }
+    assert std.text.join(address_list([john.clone(), jane.clone()], true), ",") == "\"John Doe\" <test1@example.com>,\"Jane Doe\" <test2@example.com>"
+    assert std.text.join(address_list([john.clone(), nameless], true), ",") == "\"John Doe\" <test1@example.com>,test2@example.com"
+    assert std.text.join(address_list([john, jane], false), ",") == "test1@example.com,test2@example.com"
+    for (name, address, want) in [
+        ("Ünï", "a@b.c", "=?utf-8?q?=C3=9Cn=C3=AF?= <a@b.c>")
+        ("Ü, b", "a@b.c", "=?utf-8?b?w5wsIGI=?= <a@b.c>")
+        ("a \"q\" \\", "a.b@c.d", "\"a \\\"q\\\" \\\\\" <a.b@c.d>")
+        ("", "a b@c.d", "<\"a b\"@c.d>")
+        ("", ".a@c.d", "<\".a\"@c.d>")
+    ] { assert Address { name: name.clone(), address: address.clone() }.text() == want }
+}
+
+test "encodings of headers and bodies" {
+    assert header_text("UTF-8", "plain = ? _") == "plain = ? _"
+    assert header_text("UTF-8", "é = ? _") == "=?UTF-8?q?=C3=A9_=3D_=3F_=5F?="
+    let long = header_text("UTF-8", "éééééééééééé")
+    assert long == "=?UTF-8?q?=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9=C3=A9?= =?UTF-8?q?=C3=A9=C3=A9?="
+    for (text, want) in [
+        ("a = é\n", "a =3D =C3=A9\r\n")
+        ("space at the end \r\nnext\t", "space at the end=20\r\nnext=09")
+    ] { assert quoted_printable(text) == want }
+    let line: str = ""
+    for _ in 0..100 { line.push("x") }
+    assert quoted_printable(line) == "${line[0..75]}=\r\n${line[0..25]}"
+    assert dotted(".a\n..b\r\nc") == "..a\r\n...b\r\nc\r\n.\r\n"
+    assert dotted("a\r\n") == "a\r\n.\r\n"
+}
+
+// Go: TestLoginAuthStart
+test "a password only goes to this computer or over TLS" {
+    for (secure, host, local, fine) in [
+        (false, "localhost", true, true), (true, "localhost", true, true), (false, "127.0.0.1", true, true), (true, "127.0.0.1", true, true), (false, "::1", true, true), (true, "::1", true, true)
+        (false, "example.com", false, false), (true, "example.com", false, true), (false, "localhost", false, false), (false, "example.com", true, false)
+    ] { assert may_log_in(secure, host, local) == fine }
+}
+
+// Go: TestLoginAuthNext
+test "the answers of the LOGIN method" {
+    for (question, want) in [("example:", ""), ("username:", "test"), ("uSeRnAmE:", "test"), ("password:", "123456"), ("pAsSwOrD:", "123456")] {
+        assert (login_answer(question, "test", "123456") ?? "") == want
+    }
+}
+
+priv fn note(from: Address, to: Vec<Address>, subject: str) -> Message { Message { from: from.clone(), to: to.clone(), subject: subject.clone(), html: "", text: "hello" } }
+
+priv fn ann() -> Address { Address { name: "Ann", address: "ann@example.com" } }
+
+/// The headers of a message, one line each.
+priv fn heads(m: Message) -> Vec<str> needs { std.sys.Clock, std.sys.Random } fails { Failed } {
+    let all = m.mime()?
+    let top: str = all[0..std.text.find_from(all, "\r\n\r\n", 0) ?? all.len()].clone()
+    let out: Vec<str> = []
+    for line in top.split("\r\n") { out.push(line.clone()) }
+    out
+}
+
+test "line breaks can't add headers" {
+    for bad in ["\r\nBcc: x@evil.test", "\nBcc: x@evil.test", "\rBcc: x@evil.test", "\r\n\r\nBody"] {
+        let m = note(Address { name: "Ann$bad", address: "ann@example.com$bad" }, [Address { name: "Bob$bad", address: "bob@example.com$bad" }, Address { address: "c@example.com$bad" }], "Hi$bad")
+        m.cc = [Address { name: "é$bad", address: "d@example.com$bad" }]
+        m.headers = [("X-One$bad", "value$bad")]
+        m.files = [Attached { name: "a$bad", data: [1], kind: "text/plain$bad", id: "id$bad" }]
+        provide { std.sys.Host } {
+            let all = m.mime()?
+            for line in all.split("\n") { assert !std.text.ascii_lower_str(line).starts_with("bcc") && !line.starts_with("Body") }
+            for i in 0..all.len() { if all.byte(i) == '\r' { assert all.byte(i + 1) == '\n' } }
+        }
+        provide { std.sys.Host } { assert heads(m)?.len() == 10 }
+        assert m.problem().is_some()
+    }
+}
+
+test "addresses that a message can't have" {
+    for good in ["a@b.c", "a.b+c@d.example", "\"a b\"@c.d", "\"a, <b>\"@c.d", "\"a\\\"b\"@c.d", "ü@exämple.com", "a@[127.0.0.1]", "a@[IPv6:::1]", "-a@b.c"] { assert sound(good) }
+    for bad in ["", "a", "@", "a@", "@b.c", "a b@c.d", "a@b.c, d@e.f", "a@b.c> NOTIFY=NEVER", "<a@b.c>", "a@b@c", "a@b.c\r\nDATA", "a@b.c\n", "a\r@b.c", "a\0@b.c", "\"a@b.c", "\"a\"b@c.d", "a\"b\"@c.d", "a(b)@c.d", "a:b@c.d"] { assert !sound(bad) }
+    assert note(ann(), [], "x").problem() == .Some("the message has no recipients")
+    assert note(ann(), [ann()], "x").problem().is_none()
+    for name in ["", "X Y", "X:", "é", "X\r\n", "bcc"] {
+        let m = note(ann(), [ann()], "x")
+        m.headers = [(name.clone(), "x")]
+        assert m.problem().is_some()
+    }
+}
+
+test "the message doesn't show who is in bcc" {
+    let m = note(ann(), [ann()], "x")
+    m.bcc = [Address { name: "Hidden", address: "hidden@example.com" }]
+    m.headers = [("BCC", "other@example.com")]
+    provide { std.sys.Host } {
+        let all = m.mime()?
+        assert !all.contains("idden") && !all.contains("other@") && m.everyone().len() == 2
+    }
+}
+
+test "the sender's name" {
+    for (name, want) in [
+        ("Ann Lee", "From: Ann Lee <a@b.c>")
+        ("", "From: a@b.c")
+        ("Lee, Ann", "From: \"Lee, Ann\" <a@b.c>")
+        ("x@evil.test", "From: \"x@evil.test\" <a@b.c>")
+        ("Ünï", "From: =?UTF-8?q?=C3=9Cn=C3=AF?= <a@b.c>")
+    ] {
+        provide { std.sys.Host } { assert heads(note(Address { name: name.clone(), address: "a@b.c" }, [ann()], "x"))?[0] == want }
+    }
+}
+
+test "long headers go on in more lines" {
+    let words: str = ""
+    for i in 0..300 { words.push("word$i ") }
+    let solid: str = ""
+    for _ in 0..3000 { solid.push("x") }
+    let many: Vec<Address> = []
+    for i in 0..200 { many.push(Address { name: "Person $i", address: "p$i@example.com" }) }
+    for subject in [words, solid] {
+        let m = note(ann(), many, subject)
+        provide { std.sys.Host } { for line in heads(m)? { assert line.len() <= 998 && line.trim() != "" } }
+    }
+}
+
+test "names of files" {
+    assert named("name", "a \"b\".txt") == "name=\"a \\\"b\\\".txt\""
+    assert named("name", "é.txt") == "name=\"_.txt\";\r\n\tname*0*=UTF-8''%c3%a9.txt"
+    assert content_id(Attached { name: "a b.png", data: [] }) == "a%20b.png"
+    assert content_id(Attached { name: "a.png", data: [], id: "logo@x" }) == "logo@x"
+}
+
+test "the layers for tests" {
+    let to = Route.Smtp(Server { host: "example.com" })
+    let sent = std.sync.Channel.new<Message>(2)
+    defer sent.release()
+    provide { Outbox(sent) } { Mailer.send(to, note(ann(), [ann()], "kept"))? }
+    assert (sent.recv()?).subject == "kept"
+    provide { NoMail } { Mailer.send(to, note(ann(), [ann()], "lost"))? }
+}
+
+test "it refuses before it connects" {
+    provide { std.sys.Host, Sender } {
+        for (route, m) in [
+            (Route.Smtp(Server { host: "127.0.0.1", port: 0 }), note(ann(), [ann()], "x"))
+            (Route.Smtp(Server { host: "127.0.0.1", port: 9, seconds: 0 }), note(ann(), [ann()], "x"))
+            (Route.Smtp(Server { host: "127.0.0.1", port: 9 }), note(ann(), [Address { address: "a@b.c\r\nDATA" }], "x"))
+            (Route.Sendmail(Sendmail { program: "/nonexistent/sendmail" }), note(ann(), [ann()], "x"))
+        ] { assert (try Mailer.send(route, m)) is .Err(_) }
+    }
+}

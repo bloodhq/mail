@@ -1,0 +1,282 @@
+namespace mail
+
+// The plain text of an HTML page.
+
+/// Whether `s` is one of `items`.
+priv fn among(items: [str], s: str) -> bool {
+    for x in items { if x == s { return true } }
+    false
+}
+
+/// The spaces besides ` `, `\t`, `\r` and `\n`.
+const WIDE: [str; 21] = ["\u{85}", "\u{a0}", "\u{1680}", "\u{2000}", "\u{2001}", "\u{2002}", "\u{2003}", "\u{2004}", "\u{2005}", "\u{2006}", "\u{2007}", "\u{2008}", "\u{2009}", "\u{200a}", "\u{2028}", "\u{2029}", "\u{202f}", "\u{205f}", "\u{3000}", "\u{b}", "\u{c}"]
+
+/// Go's `strings.TrimSpace`: also without the spaces that aren't ASCII.
+priv fn trim_all(s: str) -> str {
+    let out = s.trim().clone()
+    let more = true
+    while more {
+        more = false
+        for w in WIDE {
+            if out.starts_with(w) {
+                out = out[w.len()..out.len()].trim().clone()
+                more = true
+            }
+            if out.ends_with(w) {
+                out = out[0..out.len() - w.len()].trim().clone()
+                more = true
+            }
+        }
+    }
+    out
+}
+
+const SKIPPED: [str; 14] = ["style", "script", "iframe", "applet", "object", "svg", "img", "button", "form", "textarea", "input", "select", "option", "template"]
+const INLINE: [str; 11] = ["a", "span", "small", "strike", "strong", "sub", "sup", "em", "b", "u", "i"]
+const VOID: [str; 15] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "keygen", "link", "meta", "param", "source", "track", "wbr"]
+/// What is in these is text, whatever it looks like.
+const RAW: [str; 9] = ["script", "style", "textarea", "title", "iframe", "noembed", "noframes", "noscript", "xmp"]
+const HEAD: [str; 8] = ["title", "meta", "link", "style", "script", "base", "noscript", "template"]
+
+priv struct Page {
+    out: str
+    /// The text of the open link, and its address.
+    link: Option<str>
+    href: str
+    /// Whether there was text since the last line break.
+    broken: bool
+    open: Vec<str>
+    /// How many elements were open when one started that isn't shown.
+    hidden: Option<u64>
+    in_body: bool
+}
+
+priv fn Page.put(mut p: Page, s: str) {
+    match p.link {
+        .Some(t) => { p.link = .Some("$t$s") }
+        .None => p.out.push(s)
+    }
+}
+
+priv fn Page.text(mut p: Page, s: str) {
+    if s == "" || p.hidden.is_some() { return }
+    let line = std.bytes.Bytes.new()
+    let space = false
+    for b in std.bytes.of_str(s) {
+        let blank = is_space(b)
+        if !blank { line.push_byte(b) } else if !space { line.push_byte(' ') }
+        space = blank
+    }
+    let t = line.into_str_lossy()
+    if p.broken { while t.starts_with(" ") { t = t[1..t.len()].clone() } }
+    if t == "" { return }
+    p.in_body = true
+    p.put(t)
+    p.broken = false
+}
+
+priv fn Page.start(mut p: Page, name: str, href: str) {
+    if name == "html" || name == "head" || name == "body" {
+        if name == "body" && !p.in_body && p.hidden.is_none() {
+            p.break_line()
+            p.in_body = true
+        }
+        return
+    }
+    let void = among(VOID, name)
+    if p.hidden.is_none() {
+        if name == "a" && p.open.contains("a") { p.end("a") }
+        if among(SKIPPED, name) {
+            if !void { p.hidden = .Some(p.open.len()) }
+        } else if name == "br" {
+            p.put("\r\n")
+            p.broken = true
+        } else {
+            if !among(INLINE, name) { p.break_line() }
+            if name == "li" { p.put("- ") }
+            if name == "a" {
+                p.link = .Some("")
+                p.href = href.clone()
+            }
+        }
+        if !among(HEAD, name) { p.in_body = true }
+    }
+    if !void { p.open.push(name.clone()) }
+}
+
+priv fn Page.break_line(mut p: Page) {
+    if p.broken { return }
+    p.put("\r\n")
+    p.broken = true
+}
+
+/// Closes the last open element of this name and what is open in it.
+priv fn Page.end(mut p: Page, name: str) {
+    let at: Option<u64> = .None
+    for i in 0..p.open.len() { if p.open[i] == name { at = .Some(i) } }
+    let .Some(from) = at else { return }
+    while p.open.len() > from {
+        let last = p.open.pop() ?? ""
+        if p.hidden is .Some(n) {
+            if p.open.len() <= n { p.hidden = .None }
+        } else if last == "a" {
+            let label = trim_all(p.link.clone() ?? "")
+            p.link = .None
+            p.out.push("[${if label == "" { "LINK" } else { label }}]")
+            if p.href != "" { p.out.push("(${p.href})") }
+        }
+    }
+}
+
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 12 }
+
+priv fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+/// The plain text of an HTML document, for programs that don't show HTML: links as `[label](address)`, list items
+/// with a dash.
+pub fn plain_text(source: str) -> str {
+    let s = std.bytes.of_str(source)
+    let p = Page { out: "", link: .None, href: "", broken: true, open: [], hidden: .None, in_body: false }
+    // Where the text began that wasn't added yet, without the closing tags that close nothing.
+    let run: str = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] != '<' || i + 1 >= s.len() {
+            i += 1
+            continue
+        }
+        let next: u8 = s[i + 1]
+        let closing = next == '/'
+        let named = if closing { i + 2 < s.len() && is_letter(s[i + 2]) } else { is_letter(next) }
+        if !named && !closing && next != '!' && next != '?' {
+            i += 1
+            continue
+        }
+        run.push(source[from..i])
+        if !named {
+            // A comment or a doctype.
+            let comment = source[i..s.len()].starts_with("<!--")
+            if comment || next != '/' {
+                p.text(html.decode_entities(run))
+                run = ""
+            }
+            i = if comment { (std.text.find_from(source, "-->", i + 2) ?? s.len()) + 3 } else { (std.text.find_from(source, ">", i) ?? s.len()) + 1 }
+            i = std.num.min(i, s.len())
+            from = i
+            continue
+        }
+        let at = if closing { i + 2 } else { i + 1 }
+        let name_end = at
+        while name_end < s.len() && !is_space(s[name_end]) && s[name_end] != '/' && s[name_end] != '>' { name_end += 1 }
+        let written: str = source[at..name_end].clone()
+        let name = std.text.ascii_lower_str(written)
+        let (href, after) = read_tag(source, name_end)
+        i = after
+        from = i
+        if closing {
+            if p.open.contains(name) {
+                p.text(html.decode_entities(run))
+                run = ""
+                p.end(name)
+            } else if name == "br" || name == "p" {
+                p.text(html.decode_entities(run))
+                run = ""
+                p.start(name, "")
+                p.end(name)
+            }
+            continue
+        }
+        p.text(html.decode_entities(run))
+        run = ""
+        p.start(name, href)
+        if among(RAW, name) {
+            let end = i
+            loop {
+                end = std.text.find_fold_from(source, "</$name", end) ?? s.len()
+                let stop = end + name.len() + 2
+                if end >= s.len() || stop >= s.len() || is_space(s[stop]) || s[stop] == '/' || s[stop] == '>' { break }
+                end = stop
+            }
+            let inner: str = source[i..end].clone()
+            p.text(if name == "title" { html.decode_entities(inner) } else { inner })
+            i = end
+            from = end
+        }
+    }
+    if from < s.len() { run.push(source[from..s.len()]) }
+    p.text(html.decode_entities(run))
+    if p.open.len() > 0 {
+        let first = p.open[0].clone()
+        while p.open.contains(first) { p.end(first) }
+    }
+    while p.open.len() > 0 {
+        let first = p.open[0].clone()
+        p.end(first)
+    }
+    trim_all(p.out)
+}
+
+/// Reads the rest of a tag from after its name: its `href`, and where the tag ends.
+priv fn read_tag(source: str, start: u64) -> (str, u64) {
+    let s = std.bytes.of_str(source)
+    let href: Option<str> = .None
+    let i = start
+    loop {
+        while i < s.len() && (is_space(s[i]) || s[i] == '/') { i += 1 }
+        if i >= s.len() { break }
+        if s[i] == '>' {
+            i += 1
+            break
+        }
+        let from = i
+        i += 1
+        while i < s.len() && !is_space(s[i]) && s[i] != '/' && s[i] != '>' && s[i] != '=' { i += 1 }
+        let raw: str = source[from..i].clone()
+        let name = std.text.ascii_lower_str(raw)
+        while i < s.len() && is_space(s[i]) { i += 1 }
+        let value: str = ""
+        if i < s.len() && s[i] == '=' {
+            i += 1
+            while i < s.len() && is_space(s[i]) { i += 1 }
+            if i < s.len() && (s[i] == '"' || s[i] == '\'') {
+                let quote: u8 = s[i]
+                let begin = i + 1
+                i = begin
+                while i < s.len() && s[i] != quote { i += 1 }
+                value = source[begin..i].clone()
+                if i < s.len() { i += 1 }
+            } else {
+                let begin = i
+                while i < s.len() && !is_space(s[i]) && s[i] != '>' { i += 1 }
+                value = source[begin..i].clone()
+            }
+        }
+        if name == "href" && href.is_none() { href = .Some(html.decode_entities_in(value, .Attribute)) }
+    }
+    (href ?? "", i)
+}
+
+/// The text of a page without its tags: a line break for each tag of `breaks` (`br`, `/p`), and without the elements of
+/// `dropped` and what is in them.
+pub fn without_tags(source: str, breaks: [str], dropped: [str]) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    loop {
+        let start = std.text.find_from(source, "<", at) ?? break
+        let end = std.text.find_from(source, ">", start + 1) ?? break
+        out.push(source[at..start])
+        at = end + 1
+        let name = start + 1
+        if name < end && source.byte(name) == '/' { name += 1 }
+        while name < end && !is_space(source.byte(name)) && source.byte(name) != '/' { name += 1 }
+        let tag = std.text.ascii_lower_str(source[start + 1..name].clone())
+        if among(breaks, tag) { out.push("\n") }
+        if !among(dropped, tag) { continue }
+        let close = source.len()
+        for d in dropped { close = std.num.min(close, std.text.find_fold_from(source, "</$d>", at) ?? source.len()) }
+        if close < source.len() { at = (std.text.find_from(source, ">", close) ?? close) + 1 }
+    }
+    out.push(source[at..source.len()])
+    html.decode_entities(out)
+}

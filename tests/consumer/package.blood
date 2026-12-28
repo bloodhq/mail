@@ -1,0 +1,11 @@
+/// A program that sends the messages of a file with the package `mail`. tests/run.py fills in the commit.
+Package {
+    name: "consumer"
+    entry: "consumer.main"
+    toolchain: "0.0.25"
+    deps: [Dep { name: "mail", source: .Git { url: "URL", rev: "COMMIT" }, caps: [.Clock, .Fs, .Net, .Process, .Random] }]
+    grants: [
+        Grant { via: ["mail", "tls"], caps: [.Fs] }
+        Grant { via: ["mail", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}
