@@ -9,7 +9,16 @@ STARTTLS and TLS go through Blood's own `tls` package, which is unaudited. Its a
 In `package.blood`, with the commit you want as `rev`:
 
 ```blood
-deps: [Dep { name: "mail", source: .Git { url: "https://github.com/benallfree/blood-mail.git", rev: "COMMIT" }, caps: [.Clock, .Fs, .Net, .Process, .Random] }]
+deps: [
+    Dep {
+        name: "mail"
+        source: .Git {
+            url: "https://github.com/benallfree/blood-mail.git"
+            rev: "COMMIT"
+        }
+        caps: [.Clock, .Fs, .Net, .Process, .Random]
+    }
+]
 grants: [
     Grant { via: ["mail", "tls"], caps: [.Fs] }
     Grant { via: ["mail", "tls.io"], caps: [.Fs, .Net] }
@@ -19,14 +28,22 @@ grants: [
 Then run `blood pkg lock`.
 
 ```blood
-let m = mail.Message {
+let message = mail.Message {
     from: mail.Address { name: "Ann", address: "ann@example.com" }
     to: [mail.Address { address: "bob@example.com" }]
     subject: "Hello"
     html: "<p>Hello <b>Bob</b></p>"
 }
-let to = mail.Route.Smtp(mail.Server { host: "smtp.example.com", user: "ann", password })
-provide { std.sys.Host, mail.Sender } { mail.Mailer.send(to, m)? }
+
+let server = mail.Server {
+    host: "smtp.example.com"
+    user: "ann"
+    password: std.os.env("SMTP_PASSWORD")?
+}
+
+provide { std.sys.Host, mail.Sender } {
+    mail.Mailer.send(.Smtp(server), message)?
+}
 ```
 
 [tests/consumer](tests/consumer) is a whole program.
